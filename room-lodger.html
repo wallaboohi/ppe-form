@@ -66,7 +66,7 @@
     const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
     const buf = new Uint8Array(await (await fetch("p/" + m[1] + ".bin", { cache: "no-store" })).arrayBuffer());
     const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, key, buf.slice(12)));
-    const det = JSON.parse(new TextDecoder().decode(plain)); det.u = m[1];
+    const det = JSON.parse(new TextDecoder().decode(plain)); det.u = m[1]; det.k = m[2];
     let b = ""; new TextEncoder().encode(JSON.stringify(det)).forEach(c => b += String.fromCharCode(c));
     location.replace(location.pathname + "#d=" + btoa(b).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
     location.reload();
@@ -133,6 +133,13 @@
     <img id="result" alt="טופס חתום">
     <button type="button" class="btn-main" id="save">שמור במנגנון קבלת החדר של מקטע D 💾</button>
     <p class="note" id="intake">הטופס עוד לא נשמר. בדוק אותו ולחץ <b>"שמור במנגנון קבלת החדר של מקטע D"</b>.</p>
+    <section id="notesBox" style="display:none">
+      <h2>📝 הערות על החדר</h2>
+      <p class="note">אפשר להוסיף הערה על מצב החדר (תקלה, נזק, חוסר, ליקוי שנמצא). כל שורה בתיבה משלה; לא חובה למלא את כולן. הלחצן שומר ומעדכן את המסמך שנשמר אצלנו, וההערות נשארות בקישור שלך.</p>
+      <div id="noteRows"></div>
+      <button type="button" class="btn-main" id="notesSave">שמור הערות 💾</button>
+      <p class="note" id="notesSt"></p>
+    </section>
     <button type="button" class="btn-2" id="edit" style="background:#e4e8ee;color:#111">חזרה לעריכה</button>
   </div>
   <footer>לשימוש פנימי בלבד &nbsp;|&nbsp; <bdi>גדר מזרחית - מקטע D</bdi> &nbsp;|&nbsp; <bdi>4M Defense Ltd.</bdi></footer>
@@ -224,7 +231,7 @@ const b64 = u8 => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s +=
 async function submitRoom(kind, pngBlob, data, form, okText) {
   const st = $("intake"); st.innerHTML = "⏳ שומר במנגנון קבלת החדר של מקטע D…";
   try {
-    const body = new TextEncoder().encode(JSON.stringify({ v: 1, kind, form, data, png: b64(new Uint8Array(await pngBlob.arrayBuffer())) }));
+    const body = new TextEncoder().encode(JSON.stringify({ v: 1, kind, form, data, png: pngBlob ? b64(new Uint8Array(await pngBlob.arrayBuffer())) : "" }));
     const spki = Uint8Array.from(atob(ROOM_INTAKE.public_spki_b64), c => c.charCodeAt(0));
     const pub = await crypto.subtle.importKey("spki", spki, { name: "RSA-OAEP", hash: "SHA-256" }, false, ["encrypt"]);
     const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt"]);
@@ -249,7 +256,7 @@ function wireDone() {
   $("save").addEventListener("click", async () => {
     if (!pending || $("save").disabled) return;
     $("save").disabled = true; $("edit").style.display = "none";
-    if (await submitRoom(...pending)) { $("save").textContent = "✅ נשמר במנגנון קבלת החדר של מקטע D"; pending = null; }
+    if (await submitRoom(...pending)) { $("save").textContent = "✅ נשמר במנגנון קבלת החדר של מקטע D"; pending = null; if (window.onSaved) window.onSaved(); }
     else { $("save").disabled = false; $("edit").style.display = ""; }
   });
   $("edit").addEventListener("click", () => { $("done").style.display = "none"; $("f").style.display = "block"; });
@@ -321,6 +328,33 @@ $("f").addEventListener("submit", e => {
   fname = `קבלת חדר ${data.room} - לן - ${data.name} - ${heb(new Date()).replace(/\//g, ".")}.png`;
   showResult(render(data), "lodger", data, FORM, "✅ <b>הטופס נשמר במנגנון קבלת החדר.</b> כשכל הלנים בחדר יחתמו, הרכז יקבל אישור שאפשר למסור את החדר.");
 });
+// owner 29.11 #55: the signed lodger reopens his link -> sees his full signed form and adds notes (5 lines, each its own box) that sync to the saved document
+const NOTE_N = 5;
+$("noteRows").innerHTML = Array.from({ length: NOTE_N }, (_, i) => `<div style="display:flex;gap:8px;align-items:center;margin:6px 0"><b style="min-width:22px">${i + 1}.</b><input id="note${i}" maxlength="200" placeholder="הערה ${i + 1}" style="flex:1"></div>`).join("");
+const noteVals = () => Array.from({ length: NOTE_N }, (_, i) => $("note" + i).value.trim());
+window.onSaved = () => { $("notesBox").style.display = "block"; };
+$("notesSave").addEventListener("click", async () => {
+  const b = $("notesSave"); b.disabled = true;
+  const ok = await submitRoom("lodger_notes", null, { rid: PRE.rid || "", site: PRE.site, room: PRE.room, week: PRE.week, mgr: PRE.mgr, coord: PRE.coord, name: PRE.name,
+    notes: noteVals(), test: !!PRE.test }, FORM, "");
+  $("notesSt").innerHTML = ok ? "✅ ההערות נשמרו ועודכנו במסמך שלנו. אפשר לחזור לכאן ולעדכן שוב." : "⚠️ השמירה לא הצליחה. בדוק חיבור ולחץ שוב.";
+  $("intake").innerHTML = ""; b.disabled = false;
+});
+async function showSigned() {
+  try {
+    const raw = Uint8Array.from(atob(PRE.k.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    const buf = new Uint8Array(await (await fetch("p/" + PRE.u + ".img", { cache: "no-store" })).arrayBuffer());
+    const png = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, key, buf.slice(12));
+    $("result").src = URL.createObjectURL(new Blob([png], { type: "image/png" }));
+  } catch (e) { $("result").alt = "הטופס החתום נשמר אצלנו (התמונה לא נטענה — רענן את הדף)"; }
+  document.querySelector("#done h2").textContent = "✔ הטופס שלך נחתם ונשמר";
+  $("save").style.display = "none"; $("edit").style.display = "none";
+  $("intake").innerHTML = "זה הטופס המלא שחתמת עליו."; $("f").style.display = "none"; $("done").style.display = "block";
+  (PRE.notes || []).forEach((t, i) => { if ($("note" + i)) $("note" + i).value = t; });
+  $("notesBox").style.display = "block";
+}
+if (PRE.signed && PRE.k && PRE.u) showSigned();
 wireDone();
 </script>
 </body>
